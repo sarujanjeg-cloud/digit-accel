@@ -1,0 +1,6 @@
+{
+  "name": "digit-accel",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y iverilog verilator yosys gcc-arm-none-eabi && pip install -r requirements.txt",
+  "customizations": { "vscode": { "extensions": ["mshr-h.veriloghdl"] } }
+}

@@ -1,0 +1,6 @@
+cocotb>=2.0,<3
+numpy
+scikit-learn
+matplotlib
+unicorn>=2.0
+pyelftools
