@@ -4,3 +4,4 @@ results*.xml
 __pycache__/
 *.fst
 *.vcd
+sw/nn_weights.h
