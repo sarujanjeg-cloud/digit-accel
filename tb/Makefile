@@ -26,7 +26,8 @@ ifneq ($(_export),ok)
 $(error weight export failed: run "python3 model/export.py" to see why)
 endif
 
-VERILOG_SOURCES += $(ROOT)/rtl/mac_array.v $(ROOT)/rtl/requant.v $(ROOT)/rtl/nn_core.v $(ROOT)/rtl/nn_accel_apb.v
+RTL_DIR ?= $(ROOT)/rtl
+VERILOG_SOURCES += $(RTL_DIR)/mac_array.v $(RTL_DIR)/requant.v $(RTL_DIR)/nn_core.v $(RTL_DIR)/nn_accel_apb.v
 COMPILE_ARGS += -I$(ROOT)/build/L$(LANES)
 ifneq ($(filter $(TOP),nn_core nn_accel_apb),)
 COMPILE_ARGS += -P$(TOP).SHARE_RQ=$(SHARE_RQ)

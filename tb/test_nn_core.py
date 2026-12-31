@@ -129,3 +129,20 @@ async def test_odd_images(dut):
     for name, img in cases.items():
         cls, _, _ = await check(dut, np.asarray(img).reshape(784).astype(np.uint8), name)
         dut._log.info(f"{name:>12}: matches the model, says {cls}")
+
+
+@cocotb.test()
+async def test_argmax_tie(dut):
+    """When two digits get exactly the same top score, the LOWER digit must
+    win, the same as Python's argmax. Real digits never tie, so these images
+    come from model/find_ties.py."""
+    path = os.path.join(os.path.dirname(__file__), "..", "data", "tie_images.npy")
+    assert os.path.exists(path), "run python3 model/find_ties.py first"
+    await setup(dut)
+    for n, img in enumerate(np.load(path)):
+        ref_scores = infer_int(quantise_input(img[None]), PARAMS)[0][0]
+        top = np.flatnonzero(ref_scores == ref_scores.max())
+        assert len(top) >= 2, "this image no longer ties: rerun model/find_ties.py"
+        cls, _, _ = await check(dut, img, f"tie image {n}")
+        dut._log.info(f"tie image {n}: digits {[int(t) for t in top]} tie, chip says {cls}")
+        assert cls == top[0], f"tie between {[int(t) for t in top]}: chip said {cls}, should be {int(top[0])}"
