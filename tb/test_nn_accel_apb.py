@@ -25,6 +25,8 @@ CTRL, STATUS, RESULT, CYCLES, ID = 0x000, 0x004, 0x008, 0x00C, 0x010
 LOGIT0, IMAGE0 = 0x040, 0x400
 
 N_IMAGES = int(os.environ.get("NN_IMAGES", "20"))
+LANES = int(os.environ.get("LANES", "16"))
+SHARE_RQ = int(os.environ.get("SHARE_RQ", "1"))
 PARAMS = load_params()
 (_, _), (X_TEST, Y_TEST) = load_data()
 
@@ -65,11 +67,11 @@ async def classify(cpu, img):
 
 @cocotb.test()
 async def test_id_and_reset(dut):
-    """After reset: ID reads 0x4E4E1001 (16 lanes), everything else 0."""
+    """After reset: ID reads 0x4E4E, then the lane count, then the version."""
     cpu = await setup(dut)
     idv = await cpu.read(ID)
     dut._log.info(f"ID = 0x{idv:08X}")
-    assert idv == 0x4E4E1001
+    assert idv == 0x4E4E0000 | (LANES << 8) | (2 if SHARE_RQ else 1)
     for addr in (CTRL, STATUS, RESULT, CYCLES):
         assert await cpu.read(addr) == 0
 
@@ -129,7 +131,7 @@ async def test_interrupt(dut):
     cpu = await setup(dut)
     await load_image(cpu, X_TEST[0])
     await cpu.write(CTRL, 0b11)                    # START + IRQ_EN
-    for _ in range(5000):
+    for _ in range(40000):                         # enough even for 1 lane
         await FallingEdge(dut.PCLK)
         if int(dut.irq.value):
             break

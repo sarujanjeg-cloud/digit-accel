@@ -18,7 +18,8 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "model"))
 from nn import infer_int, load_data, load_params, quantise_input  # noqa: E402
 
-LANES = 16
+LANES = int(os.environ.get("LANES", "16"))
+SHARE_RQ = int(os.environ.get("SHARE_RQ", "1"))      # 1 = v2, 0 = v1
 N_IMAGES = int(os.environ.get("NN_IMAGES", "50"))
 PARAMS = load_params()
 (_, _), (X_TEST, Y_TEST) = load_data()
@@ -31,7 +32,8 @@ def s32(v):
 
 def expected_cycles(lanes):
     g1, g2 = -(-32 // lanes), -(-10 // lanes)
-    return g1 * (784 + 3) + g2 * (32 + 3) + 10
+    extra = (lanes - 1) if SHARE_RQ else 0      # v2: one lane per clock in WB
+    return g1 * (784 + 3 + extra) + g2 * (32 + 3) + 10
 
 
 async def setup(dut):
@@ -93,6 +95,7 @@ async def test_one_digit(dut):
     """Test digit 0 (a 3): print what the chip did and check it all."""
     await setup(dut)
     cls, logits, cycles = await check(dut, X_TEST[0], "test digit 0")
+    dut._log.info(f"version {2 if SHARE_RQ else 1}, {LANES} lanes")
     dut._log.info(f"true digit {Y_TEST[0]}, chip says {cls}")
     dut._log.info(f"scores: {logits}")
     dut._log.info(f"took {cycles} clock cycles (expected {expected_cycles(LANES)})")

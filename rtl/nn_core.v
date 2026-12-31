@@ -19,13 +19,23 @@
 // clock behind. After asking for the last input, one more clock is needed
 // to add it.
 //
-// Total clocks per digit = groups1 x (784 + 3) + groups2 x (32 + 3) + 10
-//                        = 2 x 787 + 1 x 35 + 10 = 1619 with 16 lanes
+// Two versions, chosen with the SHARE_RQ parameter:
+//   SHARE_RQ = 0 (v1): every lane has its own shrink unit. Hidden-layer WB
+//                      takes 1 clock.
+//   SHARE_RQ = 1 (v2): ONE shrink unit, shared. Hidden-layer WB feeds the
+//                      lanes through it one per clock, so it takes LANES
+//                      clocks. Much smaller chip, slightly slower.
+//
+// Total clocks per digit:
+//   v1: groups1 x (784 + 3)             + groups2 x (32 + 3) + 10 = 1619 at 16 lanes
+//   v2: groups1 x (784 + 3 + LANES - 1) + groups2 x (32 + 3) + 10 = 1649 at 16 lanes
 
 `default_nettype none
 `include "nn_config.vh"        // sizes and file names, made by model/export.py
 
-module nn_core (
+module nn_core #(
+    parameter integer SHARE_RQ = 1      // 1 = v2 (shared shrink unit), 0 = v1
+) (
     input  wire        clk,
     input  wire        rst_n,         // reset, active low
     // control
@@ -102,6 +112,10 @@ module nn_core (
     reg  [9:0]  idx;            // which input, 0..783 (or 0..31)
     reg  [3:0]  am_k;           // argmax: which score is being compared
     reg  [31:0] cyc;            // clock counter
+    reg  [5:0]  wb_k;           // v2: which lane is being shrunk and stored
+
+    localparam [31:0] LANES_32  = LANES;
+    localparam [5:0]  LAST_LANE = LANES_32[5:0] - 6'd1;
 
     wire [9:0]  n_in     = layer ? N_HID[9:0] : N_IN[9:0];
     wire [5:0]  n_groups = layer ? G2[5:0]    : G1[5:0];
@@ -140,9 +154,9 @@ module nn_core (
         end
     end
 
-    /* verilator lint_off WIDTHTRUNC */
+    /* verilator lint_off WIDTH */
     wire [32*LANES-1:0] bias = layer ? b2_mem[group] : b1_mem[group];
-    /* verilator lint_on WIDTHTRUNC */
+    /* verilator lint_on WIDTH */
     wire [32*LANES-1:0] acc;
 
     // ---- the lanes (part 1) -------------------------------------------------
@@ -156,17 +170,35 @@ module nn_core (
         .acc  (acc)
     );
 
-    // ---- one shrink unit per lane (part 2) ----------------------------------
-    wire [7*LANES-1:0] h_lane;
+    // ---- the shrink unit(s) (part 2) ----------------------------------------
+    wire [7*LANES-1:0] h_lane;      // v1: one result per lane
+    wire [6:0]         h_shared;    // v2: the result for lane wb_k
     genvar n;
     generate
-        for (n = 0; n < LANES; n = n + 1) begin : rq
+        if (SHARE_RQ != 0) begin : rq_shared
+            // v2: ONE shrink unit. A multiplexer picks lane wb_k's total.
             requant #(.M(`NN_M1), .S(`NN_S1)) u_rq (
-                .acc (acc[32*n +: 32]),
-                .h   (h_lane[7*n +: 7])
+                .acc (acc[32*wb_k +: 32]),
+                .h   (h_shared)
             );
+            assign h_lane = {7*LANES{1'b0}};
+        end else begin : rq_lanes
+            // v1: one shrink unit per lane, all working at once
+            for (n = 0; n < LANES; n = n + 1) begin : rq
+                requant #(.M(`NN_M1), .S(`NN_S1)) u_rq (
+                    .acc (acc[32*n +: 32]),
+                    .h   (h_lane[7*n +: 7])
+                );
+            end
+            assign h_shared = 7'd0;
         end
     endgenerate
+
+    // Is write-back finished this clock? v1 always; v2 once the last lane is done.
+    wire wb_last = layer || (SHARE_RQ == 0) || (wb_k == LAST_LANE);
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [31:0] hid_idx = group * LANES + {26'd0, wb_k};   // neuron being stored
+    /* verilator lint_on UNUSEDSIGNAL */
 
     // ---- control ------------------------------------------------------------
     integer k;
@@ -178,6 +210,7 @@ module nn_core (
             group    <= 6'd0;
             idx      <= 10'd0;
             am_k     <= 4'd0;
+            wb_k     <= 6'd0;
             mac_en   <= 1'b0;
             done     <= 1'b0;
             class_id <= 4'd0;
@@ -215,17 +248,27 @@ module nn_core (
 
                 S_WB: begin
                     // Store this group's results
-                    for (k = 0; k < LANES; k = k + 1) begin
-                        if (layer == 1'b0) begin
-                            if (group * LANES + k < N_HID)
-                                hidden[group * LANES + k] <= h_lane[7*k +: 7];
-                        end else begin
-                            if (group * LANES + k < N_OUT)
-                                logits[group * LANES + k] <= acc[32*k +: 32];
+                    if (layer == 1'b0 && SHARE_RQ != 0) begin
+                        // v2: one lane per clock through the shared unit
+                        if (hid_idx < N_HID)
+                            hidden[hid_idx[4:0]] <= h_shared;
+                    end else begin
+                        // v1 hidden layer, or the output layer: all lanes at once
+                        for (k = 0; k < LANES; k = k + 1) begin
+                            if (layer == 1'b0) begin
+                                if (group * LANES + k < N_HID)
+                                    hidden[group * LANES + k] <= h_lane[7*k +: 7];
+                            end else begin
+                                if (group * LANES + k < N_OUT)
+                                    logits[group * LANES + k] <= acc[32*k +: 32];
+                            end
                         end
                     end
-                    // Next group, next layer, or finish
-                    if (group == n_groups - 6'd1) begin
+                    // Next lane, next group, next layer, or finish
+                    if (!wb_last) begin
+                        wb_k <= wb_k + 6'd1;            // v2: stay in WB, next lane
+                    end else if (group == n_groups - 6'd1) begin
+                        wb_k  <= 6'd0;
                         group <= 6'd0;
                         if (layer == 1'b0) begin
                             layer <= 1'b1;            // on to the output layer
@@ -236,6 +279,7 @@ module nn_core (
                             state    <= S_ARGMAX;
                         end
                     end else begin
+                        wb_k  <= 6'd0;
                         group <= group + 6'd1;
                         state <= S_BIAS;
                     end

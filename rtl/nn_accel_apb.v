@@ -10,7 +10,7 @@
 //   0x004       STATUS   R/W1C   bit 0: BUSY   bit 1: DONE (write 1 to clear)
 //   0x008       RESULT   R       the answer, 0..9
 //   0x00C       CYCLES   R       clocks the last digit took
-//   0x010       ID       R       0x4E4E LL 01  (LL = number of lanes)
+//   0x010       ID       R       0x4E4E LL VV  (LL = lanes, VV = version 1 or 2)
 //   0x040+4k    LOGITk   R       score for digit k, k = 0..9
 //   0x400+4j    IMAGEj   R/W     pixels 4j..4j+3, first pixel in bits 7:0
 //
@@ -26,7 +26,9 @@
 `default_nettype none
 `include "nn_config.vh"
 
-module nn_accel_apb (
+module nn_accel_apb #(
+    parameter integer SHARE_RQ = 1     // 1 = v2 (shared shrink unit), 0 = v1
+) (
     // The APB bus, driven by the CPU
     input  wire        PCLK,        // clock
     input  wire        PRESETn,     // reset, active low
@@ -47,7 +49,8 @@ module nn_accel_apb (
     localparam integer N_OUT    = `NN_N_OUT;
     localparam integer IN_WORDS = `NN_N_IN / 4;
     localparam [7:0]  LANES_B   = `NN_LANES;
-    localparam [31:0] ID_VALUE  = {16'h4E4E, LANES_B, 8'h01};
+    localparam [7:0]  VERSION   = (SHARE_RQ != 0) ? 8'h02 : 8'h01;
+    localparam [31:0] ID_VALUE  = {16'h4E4E, LANES_B, VERSION};
     localparam integer LOGIT_END_I = 64 + 4 * N_OUT;
     localparam integer IMAGE_END_I = 1024 + 4 * IN_WORDS;
     localparam [11:0] A_LOGIT_END = LOGIT_END_I[11:0];
@@ -79,7 +82,7 @@ module nn_accel_apb (
     wire img_we   = wr && is_image && !busy;
 
     // ---- the accelerator from session 2 -----------------------------------
-    nn_core u_core (
+    nn_core #(.SHARE_RQ(SHARE_RQ)) u_core (
         .clk       (PCLK),
         .rst_n     (PRESETn),
         .start     (start_ok),
